@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>A bouquet made of code</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#080507;overflow:hidden}
+#stage{position:absolute;inset:0;margin:auto;aspect-ratio:9/16;width:min(100vw,56.25vh);width:min(100vw,56.25dvh);touch-action:none;cursor:grab}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+</style></head><body>
+<div id="stage"><canvas id="gl" width="1080" height="1920"></canvas><canvas id="ui" width="1080" height="1920"></canvas></div>
+<script>
+// ===== change these =====
+const TILE_WORD = 'LOVE';                 // the letters inside the tiles
+const FILE_NAME = 'bouquet.js';
+const LAST_LINES = ['bouquet.giveTo("you")', 'petals.become(heart)'];
+
+const { sin, cos, sqrt, PI, min, max, hypot, exp } = Math, TAU = PI * 2;
+let seed = 5; const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+const clamp = (v, a = 0, b = 1) => min(b, max(a, v)), ease = x => (x = clamp(x), x * x * (3 - 2 * x));
+const rgb = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * clamp(k));
+const dim = (c, k) => c.map(v => v * k);
+
+// ===== the flowers: every petal is a curved sheet =====
+// size, width, lift (angle at the base), curl (how it bends), and a paint function
+function petal(grow, angle, p) {
+  const { size, width, lift, curl, cup = 0, wave = 0, round = .8 } = p;
+  const rows = p.rows || 14, cols = p.cols || 10, sheet = [];
+  let out = 0, up = 0;
+  for (let i = 0; i <= rows; i++) {
+    const s = i / rows, bend = lift + curl * s, line = [];
+    if (i) { out += cos(bend) * size / rows; up += sin(bend) * size / rows; }
+    const half = width * sin(PI * clamp(s, .02, .995) ** round) ** .75;
+    for (let j = 0; j <= cols; j++) {
+      const t = j / cols * 2 - 1;
+      const x = out + (p.push || 0), y = t * half + (p.twist || 0) * s;
+      const z = up + cup * t * t * sin(PI * s) + wave * s * sin(9 * t + 5 * s)
+              + (p.fan || 0) * t + (p.raise || 0);
+      line.push({ x: x * cos(angle) - y * sin(angle),
+                  y: x * sin(angle) + y * cos(angle), z, s, c: p.paint(s, t) });
+    }
+    sheet.push(line);
+  }
+  grow(sheet);
+}
+
+function lotus(grow) {
+  const rings = [[6, 1.35, .46], [8, 1.02, .56],
+                 [9, .62, .64], [9, .22, .62]];
+  rings.forEach(([n, lift, size], ring) => {
+    for (let k = 0; k < n; k++)
+      petal(grow, TAU * (k + ring * .5) / n, {
+        size, width: .15, lift, curl: .45, cup: .07,
+        paint: s => mix(rgb('fff0ea'), rgb('e8347f'), s ** 1.5)
+      });
+  });
+}
+
+function hibiscus(grow) {
+  for (let k = 0; k < 5; k++)
+    petal(grow, TAU * k / 5, {
+      size: .60, width: .27, lift: .62, curl: -.95,
+      wave: .035, round: 1.35, fan: .05, cols: 40,
+      paint: (s, t) => dim(
+        mix(rgb('6a0210'), rgb('ff2238'), s * 1.9),
+        sin(t * 17) > .6 ? .84 : 1)             // veins
+    });
+}
+
+function marigold(grow) {
+  for (let k = 0; k < 84; k++) {
+    const q = (k + .5) / 84;
+    petal(grow, k * 2.39996, {                  // golden angle
+      size: .17, width: .085, lift: 1.5 - 1.5 * q,
+      curl: .6, wave: .03, rows: 5, cols: 6,
+      push: .19 * sqrt(q), raise: .20 * sqrt(1 - q * .96),
+      paint: s => mix(rgb('8a2000'), rgb('ffa51a'), s ** 1.6)
+    });
+  }
+}
+
+function jasmine(grow) {
+  for (let k = 0; k < 6; k++)
+    petal(grow, TAU * k / 6, {
+      size: .17, width: .05, lift: .30, curl: -.3,
+      round: 1.3, twist: .035,                  // pinwheel
+      paint: s => mix(rgb('ff5a00'), rgb('fffaf0'), s * 5 - 1.2)
+    });
+}
+
+function leaf(grow) {
+  petal(grow, 0, { size: .85, width: .17, lift: .25, curl: -.5, cup: .05, round: .9,
+    paint: (s, t) => dim(mix(rgb('0d3b1c'), rgb('2f7d32'), s), Math.abs(t) < .06 ? .65 : 1) });
+}
+
+// ===== arranging them in 3D =====
+const add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = a => { const l = hypot(...a) || 1; return a.map(v => v / l); }, dist = (a, b) => hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const V = [], I = [], CENTER = [0, -.42, 0], WRAP_FLAG = 1; let count = 0;
+
+function addSheet(sheet, f) {               // one curved sheet -> triangles
+  const R = sheet.length, C = sheet[0].length, at = (i, j) => { const q = sheet[clamp(i, 0, R - 1)][clamp(j, 0, C - 1)]; return [q.x, q.y, q.z]; }, base = count;
+  for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) {
+    const q = sheet[i][j], n = norm(cross(add(at(i + 1, j), at(i - 1, j), -1), add(at(i, j + 1), at(i, j - 1), -1))), k = f.scale;
+    const flat = add(f.u.map(v => v * q.x * k), f.v, q.y * k), tall = f.axis.map(v => v * q.z * k), nw = add(add(f.u.map(v => v * n[0]), f.v, n[1]), f.axis, n[2]);
+    V.push(...f.origin, ...flat, ...tall, ...nw, ...dim(q.c, f.tint), q.s, f.t0, f.dur, f.wrap); count++;
+    if (i < R - 1 && j < C - 1) { const a = base + i * C + j; I.push(a, a + 1, a + C, a + 1, a + C + 1, a + C); }
+  }
+}
+function place(kind, origin, axis, t0, dur, o = {}) {
+  axis = norm(axis); const h = Math.abs(axis[1]) < .95 ? [0, 1, 0] : [1, 0, 0]; let u = norm(cross(h, axis)), v = cross(axis, u);
+  const s = o.spin || 0; [u, v] = [add(u.map(x => x * cos(s)), v, sin(s)), add(v.map(x => x * cos(s)), u, -sin(s))];
+  const f = { origin, axis, u, v, t0, dur, scale: o.scale || 1, tint: o.tint || 1, wrap: 0 }; kind(sheet => addSheet(sheet, f)); return f;
+}
+function ball(f, c, r, color, n) { const S = []; for (let i = 0; i <= n; i++) { const L = []; for (let j = 0; j <= n * 2; j++) { const a = j / n * PI, b = .01 + i / n * (PI - .02); L.push({ x: c[0] + r * cos(a) * sin(b), y: c[1] - r * sin(a) * sin(b), z: c[2] + r * cos(b), s: .95, c: rgb(color) }); } S.push(L); } addSheet(S, f); }
+const dir = (th, ph) => [sin(th) * cos(ph), cos(th), sin(th) * sin(ph)];
+const dome = (th, ph, k = 1) => { const d = dir(th, ph); return [add(CENTER, [d[0] * 1.16, d[1] * .98, d[2] * 1.16], 1.02 * k), d]; };
+
+const cloth = { origin: [0, 0, 0], axis: [0, 1, 0], u: [1, 0, 0], v: [0, 0, 1], t0: .15, dur: 2.1, scale: 1, tint: 1, wrap: WRAP_FLAG };
+function tube(rows, cols, radius, height, color, order = h => h) { const S = []; for (let i = 0; i <= rows; i++) { const L = []; for (let j = 0; j <= cols; j++) { const h = i / rows, a = j / cols * TAU, r = radius(h, a); L.push({ x: r * cos(a), y: r * sin(a), z: height(h, a), s: order(h), c: color(h) }); } S.push(L); } addSheet(S, cloth); }
+for (let k = 0; k < 2; k++) { const sway = a => sin(a * 5 + k * 2);
+  tube(90, 420, (h, a) => .20 + (1.20 + .12 * k) * h ** 1.25 + .035 * sin(a * 17 + k) * h + .07 * sway(a) * h ** 3, (h, a) => -2.15 + (1.95 - .16 * k) * h + .09 * sway(a) * h ** 4, h => rgb(h > .90 || (h > .84 && h < .865) ? 'd40f26' : 'fff6ea')); }
+tube(30, 260, (h, a) => .20 + .26 * h ** 1.3 + .03 * sin(a * 11) * h, h => -2.15 - .5 * h, h => rgb(h > .86 ? 'c20d22' : 'f6eee2'), h => 1 - h);
+tube(4, 80, () => .235, h => -2.21 + .14 * h, () => rgb('d4102a'), () => .9);
+
+for (let k = 0; k < 16; k++) { const ph = k * TAU / 16 + .2; place(leaf, dome(1.35 + .16 * (k % 2), ph, .72)[0], dir(.5, ph), 1.9 + k * .04, .7); }
+for (let k = 0; k < 22; k++) { const [p, d] = dome(.25 + 1.1 * (k * .618 % 1), k * 2.4, .72); place(leaf, p, d, 2.1 + k * .03, .6, { scale: .75, spin: k * 1.7, tint: .8 }); }
+const used = [], bloom = (kind, th, ph, t0, dur, scale, radius, k, spin) => { const [p, d] = dome(th, ph, k); used.push([p, radius]); return place(kind, add(p, d, -.22 * scale), d, t0, dur, { scale, spin }); };
+[[.12, .6], [1.02, 1.55], [1.02, 1.55 + TAU / 4 * 1.05], [1.04, 1.55 + PI], [1.02, 1.55 - TAU / 4 * 1.05]].forEach(([th, ph], i) => {
+  const f = bloom(lotus, th, ph, 2.6 + i * .28, 1.5, 1, .52, 1, i); ball(f, [0, 0, .12], .10, 'e7c233', 8);
+  for (let j = 0; j < 26; j++) { const q = .10 + .05 * (j % 3); ball(f, [q * cos(j * 2.4), q * sin(j * 2.4), .24 + .03 * (j % 2)], .018, 'ffc928', 3); } });
+for (let i = 0; i < 4; i++) { const f = bloom(hibiscus, .72, .75 + i * TAU / 4, 5 + i * .14, 1.2, .98, .41, 1.06, i * 1.1), S = [];
+  for (let a = 0; a <= 14; a++) { const L = []; for (let j = 0; j <= 8; j++) { const z = a / 14; L.push({ x: .02 * cos(j / 8 * TAU) + .10 * z * z, y: -.02 * sin(j / 8 * TAU), z: z * .62, s: z, c: mix(rgb('8a0418'), rgb('ff5a5a'), z) }); } S.push(L); } addSheet(S, f);
+  for (let j = 0; j < 34; j++) { const z = .5 + .48 * j / 34; ball(f, [.10 * z * z + .045 * cos(j * 2.4), .045 * sin(j * 2.4), z * .62], .015, 'ffd23e', 3); } }
+for (let tries = 0, n = 0; tries < 6000 && n < 12; tries++) { const th = Math.acos(1 - rand() * (1 - cos(1.5))), ph = rand() * TAU, [p] = dome(th, ph); if (min(...used.map(([q, r]) => dist(p, q) - r)) < .11) continue; bloom(marigold, th, ph, 6.9 + 1.1 * n++ / 12, .9, .9 + .2 * rand(), .25, 1, rand() * 6); }
+{ // jasmine rests on whatever flower is below it
+  const pts = [], SZ = 19; for (let i = 0; i < V.length; i += SZ * 5) if (!V[i + 18]) { const p = [0, 1, 2].map(k => V[i + k] + V[i + 3 + k] + V[i + 6 + k] - CENTER[k]), r = hypot(...p); pts.push([p.map(v => v / r), r]); }
+  const seen = []; for (let tries = 0; tries < 3000 && seen.length < 24; tries++) { const d = dir(Math.acos(1 - rand() * .92), rand() * TAU); if (seen.some(s => dot(s, d) > cos(.30))) continue;
+    const near = pts.filter(q => dot(q[0], d) > cos(.11)).map(q => q[1]).sort((a, b) => a - b); if (near.length < 12 || near[near.length * .9 | 0] - near[near.length * .55 | 0] > .22) continue;
+    place(jasmine, add(CENTER, d, near[near.length * .9 | 0] + .03), add(d, [rand() - .5, rand() - .5, rand() - .5], .25), 8.5 + 1.5 * seen.length / 24, .5, { scale: .85 + .2 * rand(), spin: rand() * 6 }); seen.push(d); } }
+
+// ===== drawing: a small 3D picture, then one lettered tile per pixel =====
+const gl = document.getElementById('gl').getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
+const COLS = 180, ROWS = 240, SUB = 3, TW = COLS * SUB, TH = ROWS * SUB;
+function program(vs, fs) { const p = gl.createProgram(); [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(([t, s]) => { const o = gl.createShader(t); gl.shaderSource(o, '#version 300 es\nprecision highp float;precision highp int;\n' + s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(o)); gl.attachShader(p, o); }); gl.linkProgram(p); const u = {}; return { p, u: n => u[n] ??= gl.getUniformLocation(p, n) }; }
+const flowerPass = program(`
+  layout(location=0) in vec3 origin; layout(location=1) in vec3 flat_; layout(location=2) in vec3 tall; layout(location=3) in vec3 normal; layout(location=4) in vec3 color; layout(location=5) in vec4 info;
+  uniform float time, yaw, pitch, zoom, look; out vec3 vN, vC; out float vAo, vCut; flat out float vWrap;
+  void main() {
+    float b = 1. - pow(1. - clamp((time - info.y) / info.z, 0., 1.), 2.4), w = info.w, k = w > .5 ? 1. : .35 + .65 * b, open = w > .5 ? 1. : .22 + .78 * b * b, h = w > .5 ? 1. : 1.35 - .35 * b;
+    vec3 p = origin + flat_ * k * open + tall * k * h, e = vec3(p.x / 1.16, p.y + .42, p.z / 1.16);
+    vAo = w > .5 ? .62 + .3 * info.x : clamp((length(e) - .72) / .5, .16, 1.); vCut = b <= 0. ? 1. : info.x - b * 1.12; vC = color; vWrap = w;
+    float cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch);
+    vec3 q = vec3(p.x * cy + p.z * sy, p.y - look, -p.x * sy + p.z * cy); q = vec3(q.x, q.y * cp - q.z * sp, q.y * sp + q.z * cp);
+    vec3 n = vec3(normal.x * cy + normal.z * sy, normal.y, -normal.x * sy + normal.z * cy); vN = vec3(n.x, n.y * cp - n.z * sp, n.y * sp + n.z * cp);
+    float d = 7. - q.z; gl_Position = vec4(q.x * zoom * 7. / 270., (1. - 2. * 246. / 720.) * d + q.y * zoom * 7. / 360., (d - 5.5) / 6. * d, d); }`, `
+  in vec3 vN, vC; in float vAo, vCut; flat in float vWrap; out vec4 o;
+  void main() { if (vCut > 0.) discard; vec3 n = normalize(vN); bool back = n.z < 0.; if (back) n = -n;
+    float l = max(0., dot(n, vec3(-.48, .62, .62)) * .62 + .38), sh = (.34 + .92 * l) * vAo; if (vWrap > .5) sh *= length(n.xz) > 0. && back ? 1. : .78;
+    float hi = pow(max(0., dot(n, vec3(-.28, .36, .89))), 38.) * .30 * vAo, rim = pow(1. - n.z, 3.) * .22 * vAo, w = 1. - min(1., sh), f = vWrap > .5 ? 0. : 1.;
+    o = vec4((vC * vec3(sh + rim + .10 * w, (sh + rim) * (1. - .45 * w * f), (sh + rim) * (1. - .30 * w * f)) + hi) * 1.12, 1.); }`);
+const TILE = `uniform sampler2D pic, letters; uniform float time;
+  vec3 cell(ivec2 c) { vec3 s = vec3(0.); for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) s += texelFetch(pic, c * 3 + ivec2(x, y), 0).rgb; return s / 9.; }`;
+const tilePass = program(`out vec2 uv; void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1); uv = p; gl_Position = vec4(p * 2. - 1., 0., 1.); }`, `${TILE} in vec2 uv; out vec4 o; uniform float fade, code;
+  void main() { vec2 g = uv * vec2(180., 240.); ivec2 c = ivec2(g); int row = 239 - c.y; vec2 f = fract(g); float a = texture(letters, vec2((float((c.x + row * 2) % 4) + f.x) / 4., 1. - f.y)).r, t = .80 + .55 * a; if (f.y < .13) t *= .6; if (f.x > .84) t *= .72;
+    o = vec4(max(vec3(.031, .020, .027), cell(c) * t * fade * (row > 154 ? 1. - code : 1.)), 1.); }`);
+const heartPass = program(`${TILE} layout(location=0) in vec4 a; uniform vec2 beat; out vec3 vC; flat out int vL;
+  void main() { vec2 to = a.xy, from = a.zw; float r = fract(sin(dot(to, vec2(12.9, 78.2))) * 43758.5), r2 = fract(r * 97.3), v = clamp((time - r * .5 - (1. - to.y / 240.) * .5) / 1.9, 0., 1.), e = v * v * v * (v * (6. * v - 15.) + 10.), w = sin(3.14159 * e);
+    vec2 mid = mix(vec2(90., 158.), vec2(90., 128.), e), p = mix(from, to, e) - mid; p.x *= .75; float t = w * (1.5 + .9 * r2), s = 1. + w * (.25 + .9 * r); p = mat2(cos(t), sin(t), -sin(t), cos(t)) * p * s * beat.x; p.x /= .75; p += mid;
+    vC = max(cell(ivec2(from)), vec3(.42, .02, .06)) * (.62 + .38 * a.y / a.y); vL = int(r2 * 4.); gl_Position = vec4((p + .5) / vec2(90., 120.) - 1., 0., 1.); gl_PointSize = 8.2 * max(1., beat.x); }`, `uniform sampler2D letters; in vec3 vC; flat in int vL; out vec4 o; void main() { vec2 f = gl_PointCoord; float a = texture(letters, vec2((float(vL) + f.x) / 4., f.y)).r; if (f.x > .80) discard; o = vec4(vC * (.85 + .55 * a) * (f.y > .87 ? .6 : 1.), 1.); }`);
+const buffer = (type, data) => { const b = gl.createBuffer(); gl.bindBuffer(type, b); gl.bufferData(type, data, gl.STATIC_DRAW); return b; };
+const scene = gl.createVertexArray(); gl.bindVertexArray(scene); buffer(gl.ARRAY_BUFFER, new Float32Array(V)); buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(I)); [3, 3, 3, 3, 3, 4].reduce((o, n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 76, o); return o + n * 4; }, 0);
+const H = []; for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) { const u = (x - 89.5) / 72, v = (y - 124) * 4 / 3 / 72 * 1.0 + .10, q = u * u * 1.0 + v * v - 1; if (q * q * q - u * u * v * v * v < 0) H.push(x, y, clamp(90 + u * 58, 3, 176), clamp(158 + v * 42, 90, 236)); }
+const heart = gl.createVertexArray(), empty = gl.createVertexArray(); gl.bindVertexArray(heart); buffer(gl.ARRAY_BUFFER, new Float32Array(H)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+const pic = gl.createTexture(), depth = gl.createRenderbuffer(), target = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, pic); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, TW, TH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, TW, TH); gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pic, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+{ const c = Object.assign(document.createElement('canvas'), { width: 96, height: 32 }), x = c.getContext('2d'); x.fillStyle = '#fff'; x.font = 'bold 30px monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'; for (let i = 0; i < 4; i++) x.fillText(TILE_WORD[i % TILE_WORD.length], 12 + i * 24, 17);
+  const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); gl.activeTexture(gl.TEXTURE0); }
+
+// ===== the code panel types this page's own functions =====
+const ui = document.getElementById('ui').getContext('2d'), LH = 32, letters = []; let rows = 0;
+const paint = (src, a, b) => { const re = /(\/\/.*)|('[^']*'|"[^"]*")|\b(function|const|let|for|return)\b|\b(lotus|hibiscus|marigold|jasmine|petal|mix|dim|rgb|sin|sqrt|giveTo|become)\b|((?:\d+\.?\d*|\.\d+))/g, col = Array(src.length).fill('#f0e8e2'); for (const m of src.matchAll(re)) { const c = m[1] ? '#8f9a88' : m[2] ? '#a9c77d' : m[3] ? '#ff7a8a' : m[4] ? '#7fb8ff' : '#ffc861'; col.fill(c, m.index, m.index + m[0].length); } let x = 0; [...src].forEach((ch, i) => { if (ch === '\n') { rows++; x = 0; } else { if (ch !== ' ') letters.push({ t: a + (b - a) * i / src.length, row: rows, x, ch, c: col[i] }); x++; } }); rows += 2; };
+paint(lotus.toString(), .1, 4.3); paint(hibiscus.toString(), 4.6, 6.3); paint(marigold.toString(), 6.5, 8.2); paint(jasmine.toString(), 8.3, 9.7); paint(LAST_LINES[0], 10.2, 11.2); rows--; paint(LAST_LINES[1], 12.6, 13.3);
+let scroll = 0;
+function panel(t) {
+  ui.clearRect(0, 0, 1080, 1920); const k = 1 - ease((t - 13.5) / .6); if (k <= 0) return; ui.globalAlpha = k; ui.textBaseline = 'top'; ui.fillStyle = '#ffece4'; ui.font = '26px monospace'; ui.fillText(FILE_NAME, 62, 1276);
+  let n = 0; while (n < letters.length && letters[n].t <= t) n++; const last = letters[max(0, n - 1)]; scroll += (max(0, (last.row - 12) * LH) - scroll) * .3; ui.font = '22px monospace'; const cw = 13.25;
+  for (let i = 0; i < n; i++) { const q = letters[i], y = q.row * LH - scroll; if (y < -20 || y > 460) continue; ui.globalAlpha = k * clamp((y + 10) / 60); ui.fillStyle = q.c; ui.fillText(q.ch, 70 + q.x * cw, 1336 + y); }
+  ui.globalAlpha = k; if (t < 9.7 || Math.floor(t * 2.5) % 2 === 0) { ui.fillStyle = '#ffece4'; ui.fillRect(72 + (last.x + 1) * cw, 1336 + last.row * LH - scroll, 11, 24); } ui.globalAlpha = 1;
+}
+
+// ===== the show =====
+let spin = 0;
+function draw(t) {
+  const c = min(t, 14.1), end = ease((c - 12.7) / 1.5), near = ease((c - 9.8) / 2.2);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.viewport(0, 0, TW, TH); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.useProgram(flowerPass.p); gl.bindVertexArray(scene);
+  const set = (n, v) => gl.uniform1f(flowerPass.u(n), v); set('time', t); set('yaw', .35 + (t < 14.1 ? c : 14.1 + (t - 14.1) * .3) * .42 + spin); set('zoom', 84 + 36 * ease(c / 6) + 92 * near - 70 * end); set('pitch', .30 + .22 * ease((c - 3) / 5) - .12 * end); set('look', -.78 + .62 * near - .55 * end);
+  gl.drawElements(gl.TRIANGLES, I.length, gl.UNSIGNED_INT, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, 1080, 1920); gl.disable(gl.DEPTH_TEST); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pic);
+  const tiles = (p, q) => { gl.useProgram(p.p); gl.uniform1i(p.u('pic'), 0); gl.uniform1i(p.u('letters'), 1); gl.uniform1f(p.u('time'), q); };
+  tiles(tilePass, t); gl.uniform1f(tilePass.u('fade'), 1 - ease((t - 14.1) / .7)); gl.uniform1f(tilePass.u('code'), 1 - ease((t - 13.5) / .6)); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (t > 14.1) { const b = t - 17.6, q = (b % 1.15) / 1.15, s = b > 0 ? 1 + .035 * min(1, b) * (exp(-(((q - .12) / .06) ** 2)) + .7 * exp(-(((q - .36) / .07) ** 2))) : 1; tiles(heartPass, t - 14.1); gl.uniform2f(heartPass.u('beat'), s, 0); gl.bindVertexArray(heart); gl.drawArrays(gl.POINTS, 0, H.length / 4); }
+  panel(t);
+}
+let start = performance.now(), down = null; const stage = document.getElementById('stage');
+stage.onpointerdown = e => { down = { x: e.clientX, moved: 0 }; stage.setPointerCapture(e.pointerId); };
+stage.onpointermove = e => { if (!down) return; const d = e.clientX - down.x; down.x = e.clientX; down.moved += Math.abs(d); spin += d * .008; };
+stage.onpointerup = () => { if (down && down.moved < 8) { start = performance.now(); scroll = 0; spin = 0; } down = null; };   // tap = play again, drag = turn
+window.film = draw;
+if (location.hash !== '#film') (function tick(n) { draw(max(0, n - start) / 1000); requestAnimationFrame(tick); })(start);
+</script></body></html>
